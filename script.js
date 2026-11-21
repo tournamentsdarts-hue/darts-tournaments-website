@@ -267,7 +267,7 @@ async function loadSponsorAds() {
       const image = document.createElement('img');
       image.src = sponsor.image_url;
       image.alt = sponsor.name || 'Sponsoradvertentie';
-      image.loading = 'lazy';
+      image.loading = 'eager';
 
       link.appendChild(image);
       card.appendChild(link);
