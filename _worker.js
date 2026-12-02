@@ -170,18 +170,18 @@ async function api(request, env) {
   }
 
   if (request.method === "GET" && path === "/api/gallery") {
-    const { results } = await env.DB.prepare("SELECT g.id,g.tournament_id,g.media_type,g.media_format,g.caption,g.media_key,t.name AS tournament_name,t.event_date AS date FROM tournament_gallery g JOIN tournaments t ON t.id=g.tournament_id WHERE t.status='published' ORDER BY t.event_date DESC, CASE g.media_type WHEN 'winner' THEN 0 ELSE 1 END, g.id DESC").all();
+    const { results } = await env.DB.prepare("SELECT g.id,g.tournament_id,g.media_type,g.media_format,g.caption,g.media_key,t.name AS tournament_name,t.event_date AS date FROM tournament_gallery g JOIN tournaments t ON t.id=g.tournament_id ORDER BY t.event_date DESC, CASE g.media_type WHEN 'winner' THEN 0 ELSE 1 END, g.id DESC").all();
     return json({ photos: (results || []).map(x => ({ ...x, url: flyerUrl(x.media_key) })) }, 200, { "cache-control": "public, max-age=60" });
   }
   if (request.method === "GET" && path === "/api/results") {
-    const { results } = await env.DB.prepare("SELECT r.tournament_id, r.player_name, r.position, t.name AS tournament_name, t.event_date AS date FROM tournament_results r JOIN tournaments t ON t.id=r.tournament_id WHERE t.status='published' ORDER BY t.event_date DESC, r.position ASC").all();
+    const { results } = await env.DB.prepare("SELECT r.tournament_id, r.player_name, r.position, t.name AS tournament_name, t.event_date AS date FROM tournament_results r JOIN tournaments t ON t.id=r.tournament_id ORDER BY t.event_date DESC, r.position ASC").all();
     return json({ results: results || [] }, 200, { "cache-control": "public, max-age=60" });
   }
 
   if (request.method === "GET" && path === "/api/tournament-brackets") {
     const { results } = await env.DB.prepare(`SELECT m.id,m.tournament_id,m.bracket_type,m.round_order,m.round_name,m.match_order,m.player1_name,m.player2_name,m.player1_score,m.player2_score,t.name AS tournament_name,t.event_date AS date
       FROM tournament_bracket_matches m JOIN tournaments t ON t.id=m.tournament_id
-      WHERE t.status='published' AND m.player1_score IS NOT NULL AND m.player2_score IS NOT NULL AND UPPER(m.player1_name) <> 'BYE' AND UPPER(m.player2_name) <> 'BYE'
+      WHERE m.player1_score IS NOT NULL AND m.player2_score IS NOT NULL AND UPPER(m.player1_name) <> 'BYE' AND UPPER(m.player2_name) <> 'BYE'
       ORDER BY t.event_date DESC,m.bracket_type,m.round_order,m.match_order`).all();
     return json({ matches: results || [] }, 200, { "cache-control": "public, max-age=60" });
   }
@@ -193,7 +193,7 @@ async function api(request, env) {
 
   if (request.method === "GET" && path === "/api/events") {
     await seedEvents(env.DB);
-    const { results } = await env.DB.prepare("SELECT id,name,venue,event_date AS date,event_time AS time,registrations,entry_fee AS fee,format,registration_url AS url,flyer_key FROM tournaments WHERE status='published' ORDER BY event_date,event_time").all();
+    const { results } = await env.DB.prepare("SELECT id,name,venue,event_date AS date,event_time AS time,registrations,entry_fee AS fee,format,registration_url AS url,flyer_key FROM tournaments WHERE status='published' AND event_date >= date('now') ORDER BY event_date,event_time").all();
     return json({ events: (results || []).map(event => ({ ...event, flyer_url: flyerUrl(event.flyer_key) })) }, 200, { "cache-control": "public, max-age=60" });
   }
   if (request.method === "POST" && path === "/api/login") {
