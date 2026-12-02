@@ -34,6 +34,30 @@ async function requireAdmin(request, env) {
   const row = await env.DB.prepare("SELECT token_hash FROM sessions WHERE token_hash = ? AND expires_at > datetime('now')").bind(hash).first();
   return !!row;
 }
+async function advanceBracketRounds(db, tournamentId, bracket, startOrder) {
+  let roundOrder = startOrder;
+  const roundNames = { 2: "Last 16", 3: "Quarter-Final", 4: "Semi-Final", 5: "Final", 6: "Champion" };
+  while (true) {
+    const roundRows = await db.prepare("SELECT * FROM tournament_bracket_matches WHERE tournament_id=? AND bracket_type=? AND round_order=? ORDER BY match_order").bind(tournamentId, bracket, roundOrder).all();
+    const matches = roundRows.results || [];
+    if (!matches.length || !matches.every(x => x.player1_score !== null && x.player2_score !== null)) return;
+    const winners = matches.map(x => Number(x.player1_score) > Number(x.player2_score) ? x.player1_name : x.player2_name);
+    if (winners.length <= 1) return;
+    const nextOrder = roundOrder + 1;
+    const nextName = roundNames[nextOrder] || "Next Round";
+    const statements = [];
+    for (let i = 0; i < winners.length; i += 2) {
+      const p1 = winners[i], p2 = winners[i + 1];
+      if (!p2) return;
+      statements.push(db.prepare("INSERT INTO tournament_bracket_matches (tournament_id,bracket_type,round_order,round_name,match_order,player1_name,player2_name,player1_score,player2_score) VALUES (?,?,?,?,?,?,?,?,?)")
+        .bind(tournamentId, bracket, nextOrder, nextName, i / 2 + 1, p1, p2,
+          p2.toUpperCase() === "BYE" ? 1 : (p1.toUpperCase() === "BYE" ? 0 : null),
+          p2.toUpperCase() === "BYE" ? 0 : (p1.toUpperCase() === "BYE" ? 1 : null)));
+    }
+    await db.batch(statements);
+    roundOrder = nextOrder;
+  }
+}
 async function seedEvents(db) {
   const count = await db.prepare("SELECT COUNT(*) AS n FROM tournaments").first();
   if (count && count.n > 0) return;
@@ -151,7 +175,7 @@ async function api(request, env) {
   if (request.method === "GET" && path === "/api/tournament-brackets") {
     const { results } = await env.DB.prepare(`SELECT m.id,m.tournament_id,m.bracket_type,m.round_order,m.round_name,m.match_order,m.player1_name,m.player2_name,m.player1_score,m.player2_score,t.name AS tournament_name,t.event_date AS date
       FROM tournament_bracket_matches m JOIN tournaments t ON t.id=m.tournament_id
-      WHERE t.status='published' AND m.player1_score IS NOT NULL AND m.player2_score IS NOT NULL
+      WHERE t.status='published' AND m.player1_score IS NOT NULL AND m.player2_score IS NOT NULL AND UPPER(m.player1_name) <> 'BYE' AND UPPER(m.player2_name) <> 'BYE'
       ORDER BY t.event_date DESC,m.bracket_type,m.round_order,m.match_order`).all();
     return json({ matches: results || [] }, 200, { "cache-control": "public, max-age=60" });
   }
@@ -326,8 +350,15 @@ await env.DB.prepare("INSERT INTO sponsor_ads (name,website_url,media_key,displa
     const firstRound=players.length===32?1:players.length===16?2:players.length===8?3:players.length===4?4:5;
     const roundName={1:"Last 32",2:"Last 16",3:"Quarter-Final",4:"Semi-Final",5:"Final"}[firstRound];
     const stmts=[env.DB.prepare("DELETE FROM tournament_bracket_matches WHERE tournament_id=? AND bracket_type=?").bind(tournamentId,bracket)];
-    for(let i=0;i<players.length;i+=2)stmts.push(env.DB.prepare("INSERT INTO tournament_bracket_matches (tournament_id,bracket_type,round_order,round_name,match_order,player1_name,player2_name) VALUES (?,?,?,?,?,?,?)").bind(tournamentId,bracket,firstRound,roundName,i/2+1,players[i],players[i+1]));
+    for(let i=0;i<players.length;i+=2){
+      if(players[i].toUpperCase()==="BYE" && players[i+1].toUpperCase()==="BYE")return json({error:"Een wedstrijd kan niet uit twee BYE-plaatsen bestaan."},400);
+      const p1=players[i],p2=players[i+1];
+      const s1=p2.toUpperCase()==="BYE"?1:(p1.toUpperCase()==="BYE"?0:null);
+      const s2=p1.toUpperCase()==="BYE"?1:(p2.toUpperCase()==="BYE"?0:null);
+      stmts.push(env.DB.prepare("INSERT INTO tournament_bracket_matches (tournament_id,bracket_type,round_order,round_name,match_order,player1_name,player2_name,player1_score,player2_score) VALUES (?,?,?,?,?,?,?,?,?)").bind(tournamentId,bracket,firstRound,roundName,i/2+1,p1,p2,s1,s2));
+    }
     await env.DB.batch(stmts);
+    await advanceBracketRounds(env.DB,tournamentId,bracket,firstRound);
     return json({ok:true,count:players.length,round:roundName});
   }
   if (request.method === "PUT" && path === "/api/admin/brackets/match") {
@@ -339,18 +370,7 @@ await env.DB.prepare("INSERT INTO sponsor_ads (name,website_url,media_key,displa
     if(!match)return json({error:"Wedstrijd niet gevonden."},404);
     const later=await env.DB.prepare("DELETE FROM tournament_bracket_matches WHERE tournament_id=? AND bracket_type=? AND round_order>? ").bind(match.tournament_id,match.bracket_type,match.round_order).run();
     await env.DB.prepare("UPDATE tournament_bracket_matches SET player1_score=?,player2_score=? WHERE id=?").bind(s1,s2,id).run();
-    const roundRows=await env.DB.prepare("SELECT * FROM tournament_bracket_matches WHERE tournament_id=? AND bracket_type=? AND round_order=? ORDER BY match_order").bind(match.tournament_id,match.bracket_type,match.round_order).all();
-    const all=roundRows.results||[];
-    if(all.length && all.every(x=>x.player1_score!==null && x.player2_score!==null)){
-      const winners=all.map(x=>Number(x.player1_score)>Number(x.player2_score)?x.player1_name:x.player2_name);
-      if(winners.length>1){
-        const nextOrder=match.round_order+1;
-        const nextName={2:"Last 16",3:"Quarter-Final",4:"Semi-Final",5:"Final",6:"Champion"}[nextOrder]||"Next Round";
-        const statements=[];
-        for(let i=0;i<winners.length;i+=2)statements.push(env.DB.prepare("INSERT INTO tournament_bracket_matches (tournament_id,bracket_type,round_order,round_name,match_order,player1_name,player2_name) VALUES (?,?,?,?,?,?,?)").bind(match.tournament_id,match.bracket_type,nextOrder,nextName,i/2+1,winners[i],winners[i+1]));
-        if(statements.length)await env.DB.batch(statements);
-      }
-    }
+    await advanceBracketRounds(env.DB,match.tournament_id,match.bracket_type,match.round_order);
     return json({ok:true});
   }
   if (request.method === "DELETE" && path === "/api/admin/brackets") {
