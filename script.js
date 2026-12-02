@@ -55,44 +55,69 @@ async function loadResults(code) {
   const target = document.getElementById("results-content");
   if (!target) return;
   try {
-    const response = await fetch("/api/results");
-    if (!response.ok) throw new Error("Results unavailable");
-    const data = await response.json();
-    const rows = Array.isArray(data.results) ? data.results : [];
-    if (!rows.length) {
+    const [resultsResponse, bracketsResponse] = await Promise.all([
+      fetch("/api/results"),
+      fetch("/api/tournament-brackets")
+    ]);
+    if (!resultsResponse.ok) throw new Error("Results unavailable");
+    const resultsData = await resultsResponse.json();
+    const bracketsData = bracketsResponse.ok ? await bracketsResponse.json() : {matches:[]};
+    const rows = Array.isArray(resultsData.results) ? resultsData.results : [];
+    const matches = Array.isArray(bracketsData.matches) ? bracketsData.matches : [];
+    const groups = new Map();
+    rows.forEach(row => {
+      if (!groups.has(row.tournament_id)) groups.set(row.tournament_id, {id:row.tournament_id,name:row.tournament_name,date:row.date,players:[],matches:[]});
+      groups.get(row.tournament_id).players.push(row.player_name);
+    });
+    matches.forEach(match => {
+      if (!groups.has(match.tournament_id)) groups.set(match.tournament_id, {id:match.tournament_id,name:match.tournament_name,date:match.date,players:[],matches:[]});
+      groups.get(match.tournament_id).matches.push(match);
+    });
+    if (!groups.size) {
       const t = copy[code];
       target.innerHTML = `<div class="empty-panel"><div class="empty-icon">🏆</div><h3>${t.resultsEmptyTitle}</h3><p>${t.resultsEmptyCopy}</p></div>`;
       return;
     }
-    const groups = new Map();
-    rows.forEach(row => {
-      if (!groups.has(row.tournament_id)) groups.set(row.tournament_id, {id:row.tournament_id,name:row.tournament_name,date:row.date,players:[]});
-      groups.get(row.tournament_id).players.push(row.player_name);
-    });
-    target.innerHTML = [...groups.values()].map(group => `
-      <article class="result-card">
-        <button class="result-toggle" type="button" aria-expanded="false" aria-controls="result-details-${group.id}">
-          <span class="result-heading"><span class="result-title"><span class="eyebrow">${formatDate(group.date,code)}</span><span class="result-name">${escapeHTML(group.name)}</span></span><span class="result-meta"><span class="result-count">${group.players.length} ${copy[code].resultsPlayers}</span><span class="result-chevron" aria-hidden="true">＋</span></span></span>
-        </button>
-        <div class="result-details" id="result-details-${group.id}" hidden>
-          <ol class="result-list">${group.players.map((name,i)=>`<li><span class="result-position">${i+1}</span><span>${escapeHTML(name)}</span></li>`).join("")}</ol>
-        </div>
-      </article>`).join("");
-    target.querySelectorAll('.result-toggle').forEach(button => {
-      button.addEventListener('click', () => {
-        const expanded = button.getAttribute('aria-expanded') === 'true';
-        button.setAttribute('aria-expanded', String(!expanded));
-        button.querySelector('.result-chevron').textContent = expanded ? '＋' : '−';
-        const details = document.getElementById(button.getAttribute('aria-controls'));
-        if (details) details.hidden = expanded;
-      });
-    });
+    target.innerHTML = [...groups.values()].map(group => {
+      const available = ['winners','losers'].filter(type => group.matches.some(m => m.bracket_type === type));
+      const bracketPanels = available.map((type,index) => {
+        const bracketMatches = group.matches.filter(m => m.bracket_type === type);
+        const rounds = new Map();
+        bracketMatches.forEach(match => {
+          if (!rounds.has(match.round_order)) rounds.set(match.round_order,{name:match.round_name,matches:[]});
+          rounds.get(match.round_order).matches.push(match);
+        });
+        const roundContent = [...rounds.values()].map(round => `<section class="bracket-round"><h5>${escapeHTML(round.name)}</h5><div class="bracket-match-grid">${round.matches.map(match => {
+          const p1 = Number(match.player1_score) > Number(match.player2_score);
+          const p2 = Number(match.player2_score) > Number(match.player1_score);
+          return `<article class="bracket-match"><div class="bracket-player ${p1?'is-winner':''}"><span>${escapeHTML(match.player1_name)}</span><strong>${escapeHTML(match.player1_score)}</strong></div><div class="bracket-player ${p2?'is-winner':''}"><span>${escapeHTML(match.player2_name)}</span><strong>${escapeHTML(match.player2_score)}</strong></div></article>`;
+        }).join('')}</div></section>`).join('');
+        const finalMatch = bracketMatches.find(match => match.round_name === 'Final');
+        const champion = finalMatch && finalMatch.player1_score !== null && finalMatch.player2_score !== null
+          ? (Number(finalMatch.player1_score) > Number(finalMatch.player2_score) ? finalMatch.player1_name : finalMatch.player2_name) : '';
+        return `<div class="bracket-tab-panel" data-bracket-panel="${type}" ${index>0?'hidden':''}>${roundContent}${champion?`<div class="bracket-champion"><span>🏆 ${type==='winners'?'WINNERS':'LOSERS'} BRACKET CHAMPION</span><strong>${escapeHTML(champion)}</strong></div>`:''}</div>`;
+      }).join('');
+      const ranking = group.players.length ? `<section class="result-ranking"><h4>${code==='nl'?'Eindrangschikking':code==='es'?'Clasificación final':'Final ranking'}</h4><ol class="result-list">${group.players.map((name,i)=>`<li><span class="result-position">${i+1}</span><span>${escapeHTML(name)}</span></li>`).join('')}</ol></section>` : '';
+      const bracket = available.length ? `<div class="bracket-tabs">${available.map((type,i)=>`<button type="button" class="${i===0?'active':''}" data-bracket-tab="${type}">${type==='winners'?'Winners':'Losers'} Bracket</button>`).join('')}</div>${bracketPanels}` : '';
+      return `<article class="result-card bracket-integrated-card"><button class="result-toggle" type="button" aria-expanded="false" aria-controls="result-details-${group.id}"><span class="result-heading"><span class="result-title"><span class="eyebrow">${formatDate(group.date,code)}</span><span class="result-name">${escapeHTML(group.name)}</span></span><span class="result-meta"><span class="result-count">${available.length?`${available.length} ${code==='nl'?'brackets':'brackets'}`:`${group.players.length} ${copy[code].resultsPlayers}`}</span><span class="result-chevron" aria-hidden="true">＋</span></span></span></button><div class="result-details" id="result-details-${group.id}" hidden>${ranking}${bracket}</div></article>`;
+    }).join('');
+    target.querySelectorAll('.result-toggle').forEach(button => button.addEventListener('click', () => {
+      const expanded = button.getAttribute('aria-expanded') === 'true';
+      button.setAttribute('aria-expanded',String(!expanded));
+      button.querySelector('.result-chevron').textContent = expanded ? '＋' : '−';
+      const details = document.getElementById(button.getAttribute('aria-controls'));
+      if (details) details.hidden = expanded;
+    }));
+    target.querySelectorAll('[data-bracket-tab]').forEach(button => button.addEventListener('click', () => {
+      const card = button.closest('.result-details');
+      card.querySelectorAll('[data-bracket-tab]').forEach(tab => tab.classList.toggle('active',tab===button));
+      card.querySelectorAll('[data-bracket-panel]').forEach(panel => panel.hidden = panel.dataset.bracketPanel !== button.dataset.bracketTab);
+    }));
   } catch (_) {
     const t = copy[code];
     target.innerHTML = `<div class="empty-panel"><div class="empty-icon">🏆</div><h3>${t.resultsEmptyTitle}</h3><p>${t.resultsEmptyCopy}</p></div>`;
   }
 }
-
 
 let countdownInterval = null;
 function updateCountdown() {
@@ -203,7 +228,6 @@ function setLanguage(code) {
   renderEvents(code);
   updateCountdown();
   loadResults(code);
-  loadBracketArchive(code);
   loadGallery(code);
   loadGuestbook(code);
   localStorage.setItem('dta-lang', code);
@@ -280,26 +304,4 @@ async function loadSponsorAds() {
 }
 
 loadSponsorAds();
-
-
-/* Completed tournament brackets archive */
-async function loadBracketArchive(code) {
-  const target=document.getElementById('bracket-archive');if(!target)return;
-  try{
-    const response=await fetch('/api/tournament-brackets');if(!response.ok)throw new Error('Brackets unavailable');
-    const data=await response.json(),matches=Array.isArray(data.matches)?data.matches:[];
-    if(!matches.length){target.innerHTML='';return;}
-    const groups=new Map();matches.forEach(m=>{if(!groups.has(m.tournament_id))groups.set(m.tournament_id,{id:m.tournament_id,name:m.tournament_name,date:m.date,matches:[]});groups.get(m.tournament_id).matches.push(m)});
-    target.innerHTML='<div class="bracket-archive-heading"><p class="eyebrow">TOURNAMENT ARCHIVE</p><h3>TOURNAMENT <em>BRACKETS</em></h3></div>'+[...groups.values()].map(g=>{
-      const available=['winners','losers'].filter(type=>g.matches.some(m=>m.bracket_type===type));const tabs=available.map((type,index)=>{const ms=g.matches.filter(m=>m.bracket_type===type);const rounds=new Map();ms.forEach(m=>{if(!rounds.has(m.round_order))rounds.set(m.round_order,{name:m.round_name,matches:[]});rounds.get(m.round_order).matches.push(m)});
-        const content=[...rounds.values()].map(r=>`<section class="bracket-round"><h5>${escapeHTML(r.name)}</h5><div class="bracket-match-grid">${r.matches.map(m=>{const p1=m.player1_score>m.player2_score,p2=m.player2_score>m.player1_score;return `<article class="bracket-match"><div class="bracket-player ${p1?'is-winner':''}"><span>${escapeHTML(m.player1_name)}</span><strong>${m.player1_score}</strong></div><div class="bracket-player ${p2?'is-winner':''}"><span>${escapeHTML(m.player2_name)}</span><strong>${m.player2_score}</strong></div></article>`}).join('')}</div></section>`).join('');
-        const champion=ms.find(m=>m.round_name==='Final');const champ=champion&&champion.player1_score!==null&&champion.player2_score!==null?(champion.player1_score>champion.player2_score?champion.player1_name:champion.player2_name):'';
-        return `<div class="bracket-tab-panel" data-bracket-panel="${type}" ${index>0?'hidden':''}>${content}${champ?`<div class="bracket-champion"><span>🏆 ${type==='winners'?'WINNERS':'LOSERS'} BRACKET CHAMPION</span><strong>${escapeHTML(champ)}</strong></div>`:''}</div>`;
-      }).join('');
-      return `<article class="bracket-tournament"><button class="bracket-tournament-toggle" type="button" aria-expanded="false"><span><small>${formatDate(g.date,code)}</small><strong>${escapeHTML(g.name)}</strong></span><b>＋</b></button><div class="bracket-tournament-body" hidden>${available.length?`<div class="bracket-tabs">${available.map((type,i)=>`<button type="button" class="${i===0?'active':''}" data-bracket-tab="${type}">${type==='winners'?'Winners':'Losers'} Bracket</button>`).join('')}</div>${tabs}`:''}</div></article>`;
-    }).join('');
-    target.querySelectorAll('.bracket-tournament-toggle').forEach(btn=>btn.addEventListener('click',()=>{const body=btn.nextElementSibling,open=btn.getAttribute('aria-expanded')==='true';btn.setAttribute('aria-expanded',String(!open));body.hidden=open;btn.querySelector('b').textContent=open?'＋':'−'}));
-    target.querySelectorAll('[data-bracket-tab]').forEach(btn=>btn.addEventListener('click',()=>{const card=btn.closest('.bracket-tournament-body');card.querySelectorAll('[data-bracket-tab]').forEach(b=>b.classList.toggle('active',b===btn));card.querySelectorAll('[data-bracket-panel]').forEach(p=>p.hidden=p.dataset.bracketPanel!==btn.dataset.bracketTab)}));
-  }catch(e){target.innerHTML='';console.error('Bracket archive:',e)}
-}
 
