@@ -203,6 +203,7 @@ function setLanguage(code) {
   renderEvents(code);
   updateCountdown();
   loadResults(code);
+  loadBracketArchive(code);
   loadGallery(code);
   loadGuestbook(code);
   localStorage.setItem('dta-lang', code);
@@ -279,3 +280,26 @@ async function loadSponsorAds() {
 }
 
 loadSponsorAds();
+
+
+/* Completed tournament brackets archive */
+async function loadBracketArchive(code) {
+  const target=document.getElementById('bracket-archive');if(!target)return;
+  try{
+    const response=await fetch('/api/tournament-brackets');if(!response.ok)throw new Error('Brackets unavailable');
+    const data=await response.json(),matches=Array.isArray(data.matches)?data.matches:[];
+    if(!matches.length){target.innerHTML='';return;}
+    const groups=new Map();matches.forEach(m=>{if(!groups.has(m.tournament_id))groups.set(m.tournament_id,{id:m.tournament_id,name:m.tournament_name,date:m.date,matches:[]});groups.get(m.tournament_id).matches.push(m)});
+    target.innerHTML='<div class="bracket-archive-heading"><p class="eyebrow">TOURNAMENT ARCHIVE</p><h3>TOURNAMENT <em>BRACKETS</em></h3></div>'+[...groups.values()].map(g=>{
+      const available=['winners','losers'].filter(type=>g.matches.some(m=>m.bracket_type===type));const tabs=available.map((type,index)=>{const ms=g.matches.filter(m=>m.bracket_type===type);const rounds=new Map();ms.forEach(m=>{if(!rounds.has(m.round_order))rounds.set(m.round_order,{name:m.round_name,matches:[]});rounds.get(m.round_order).matches.push(m)});
+        const content=[...rounds.values()].map(r=>`<section class="bracket-round"><h5>${escapeHTML(r.name)}</h5><div class="bracket-match-grid">${r.matches.map(m=>{const p1=m.player1_score>m.player2_score,p2=m.player2_score>m.player1_score;return `<article class="bracket-match"><div class="bracket-player ${p1?'is-winner':''}"><span>${escapeHTML(m.player1_name)}</span><strong>${m.player1_score}</strong></div><div class="bracket-player ${p2?'is-winner':''}"><span>${escapeHTML(m.player2_name)}</span><strong>${m.player2_score}</strong></div></article>`}).join('')}</div></section>`).join('');
+        const champion=ms.find(m=>m.round_name==='Final');const champ=champion&&champion.player1_score!==null&&champion.player2_score!==null?(champion.player1_score>champion.player2_score?champion.player1_name:champion.player2_name):'';
+        return `<div class="bracket-tab-panel" data-bracket-panel="${type}" ${index>0?'hidden':''}>${content}${champ?`<div class="bracket-champion"><span>🏆 ${type==='winners'?'WINNERS':'LOSERS'} BRACKET CHAMPION</span><strong>${escapeHTML(champ)}</strong></div>`:''}</div>`;
+      }).join('');
+      return `<article class="bracket-tournament"><button class="bracket-tournament-toggle" type="button" aria-expanded="false"><span><small>${formatDate(g.date,code)}</small><strong>${escapeHTML(g.name)}</strong></span><b>＋</b></button><div class="bracket-tournament-body" hidden>${available.length?`<div class="bracket-tabs">${available.map((type,i)=>`<button type="button" class="${i===0?'active':''}" data-bracket-tab="${type}">${type==='winners'?'Winners':'Losers'} Bracket</button>`).join('')}</div>${tabs}`:''}</div></article>`;
+    }).join('');
+    target.querySelectorAll('.bracket-tournament-toggle').forEach(btn=>btn.addEventListener('click',()=>{const body=btn.nextElementSibling,open=btn.getAttribute('aria-expanded')==='true';btn.setAttribute('aria-expanded',String(!open));body.hidden=open;btn.querySelector('b').textContent=open?'＋':'−'}));
+    target.querySelectorAll('[data-bracket-tab]').forEach(btn=>btn.addEventListener('click',()=>{const card=btn.closest('.bracket-tournament-body');card.querySelectorAll('[data-bracket-tab]').forEach(b=>b.classList.toggle('active',b===btn));card.querySelectorAll('[data-bracket-panel]').forEach(p=>p.hidden=p.dataset.bracketPanel!==btn.dataset.bracketTab)}));
+  }catch(e){target.innerHTML='';console.error('Bracket archive:',e)}
+}
+

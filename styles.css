@@ -161,3 +161,15 @@
     padding: 8px;
   }
 }
+
+
+/* PDC-inspired completed tournament brackets */
+.bracket-archive-heading{margin:48px 0 22px}.bracket-archive-heading h3{font:900 clamp(32px,5vw,48px)/1 'Barlow Condensed',sans-serif;margin:0;color:#fff}.bracket-archive-heading h3 em{font-style:normal;color:var(--red)}
+.bracket-tournament{background:linear-gradient(145deg,#191920,#101015);border:1px solid #ffffff20;margin:0 0 14px}
+.bracket-tournament-toggle{width:100%;display:flex;justify-content:space-between;align-items:center;gap:15px;text-align:left;background:transparent;color:#fff;border:0;padding:22px;cursor:pointer}
+.bracket-tournament-toggle small{display:block;color:var(--gold);font-size:10px;letter-spacing:2px;margin-bottom:7px}.bracket-tournament-toggle strong{font:900 28px 'Barlow Condensed';text-transform:uppercase}.bracket-tournament-toggle b{color:var(--gold);font-size:25px}
+.bracket-tournament-body{padding:0 22px 24px}.bracket-tabs{display:flex;gap:8px;border-bottom:1px solid #ffffff20;margin-bottom:24px;flex-wrap:wrap}.bracket-tabs button{background:#24232b;color:#bbb;border:1px solid #ffffff20;padding:12px 18px;font:800 12px Inter,Arial,sans-serif;cursor:pointer}.bracket-tabs button.active{background:var(--red);color:white;border-color:var(--red)}
+.bracket-round{margin:24px 0}.bracket-round h5{font:900 22px 'Barlow Condensed';text-transform:uppercase;color:var(--gold);letter-spacing:1.5px;margin:0 0 12px}.bracket-match-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.bracket-match{background:#0b0b10;border:1px solid #ffffff20;border-left:3px solid #555;padding:8px 13px}.bracket-player{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 2px;color:#d4d2d8;font-size:13px}.bracket-player+.bracket-player{border-top:1px solid #ffffff16}.bracket-player strong{font:900 20px 'Barlow Condensed';min-width:24px;text-align:right;color:#aaa}.bracket-player.is-winner{color:#fff;font-weight:900}.bracket-player.is-winner strong{color:var(--gold)}
+.bracket-champion{margin:24px auto 4px;padding:24px;text-align:center;max-width:560px;background:linear-gradient(120deg,#241a0d,#17151a);border:1px solid var(--gold);box-shadow:0 0 25px #d7ad5520}.bracket-champion span{display:block;color:var(--gold);font-size:10px;font-weight:900;letter-spacing:2px}.bracket-champion strong{display:block;font:900 clamp(30px,5vw,48px) 'Barlow Condensed';text-transform:uppercase;margin-top:7px;color:#fff}
+@media(max-width:650px){.bracket-match-grid{grid-template-columns:1fr}.bracket-tournament-body{padding:0 12px 18px}.bracket-tournament-toggle{padding:17px}.bracket-tournament-toggle strong{font-size:23px}.bracket-tabs button{flex:1;padding:11px 8px}}

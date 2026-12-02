@@ -65,6 +65,20 @@ async function api(request, env) {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (tournament_id) REFERENCES tournaments(id) ON DELETE CASCADE
   )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS tournament_bracket_matches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL,
+    bracket_type TEXT NOT NULL CHECK(bracket_type IN ('winners','losers')),
+    round_order INTEGER NOT NULL,
+    round_name TEXT NOT NULL,
+    match_order INTEGER NOT NULL,
+    player1_name TEXT NOT NULL,
+    player2_name TEXT NOT NULL,
+    player1_score INTEGER,
+    player2_score INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (tournament_id) REFERENCES tournaments(id) ON DELETE CASCADE
+  )`).run();
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS analytics_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     visitor_hash TEXT NOT NULL,
@@ -132,6 +146,14 @@ async function api(request, env) {
   if (request.method === "GET" && path === "/api/results") {
     const { results } = await env.DB.prepare("SELECT r.tournament_id, r.player_name, r.position, t.name AS tournament_name, t.event_date AS date FROM tournament_results r JOIN tournaments t ON t.id=r.tournament_id WHERE t.status='published' ORDER BY t.event_date DESC, r.position ASC").all();
     return json({ results: results || [] }, 200, { "cache-control": "public, max-age=60" });
+  }
+
+  if (request.method === "GET" && path === "/api/tournament-brackets") {
+    const { results } = await env.DB.prepare(`SELECT m.id,m.tournament_id,m.bracket_type,m.round_order,m.round_name,m.match_order,m.player1_name,m.player2_name,m.player1_score,m.player2_score,t.name AS tournament_name,t.event_date AS date
+      FROM tournament_bracket_matches m JOIN tournaments t ON t.id=m.tournament_id
+      WHERE t.status='published' AND m.player1_score IS NOT NULL AND m.player2_score IS NOT NULL
+      ORDER BY t.event_date DESC,m.bracket_type,m.round_order,m.match_order`).all();
+    return json({ matches: results || [] }, 200, { "cache-control": "public, max-age=60" });
   }
 
   if (request.method === "GET" && path === "/api/sponsors") {
@@ -283,6 +305,62 @@ await env.DB.prepare("INSERT INTO sponsor_ads (name,website_url,media_key,displa
     const { results } = await env.DB.prepare("SELECT * FROM tournaments ORDER BY event_date,event_time").all();
     return json({ events: (results || []).map(event => ({ ...event, flyer_url: flyerUrl(event.flyer_key) })) });
   }
+  if (request.method === "GET" && path === "/api/admin/brackets") {
+    if (!(await requireAdmin(request, env))) return json({error:"Niet ingelogd."},401);
+    const tournamentId = Number(url.searchParams.get("tournament_id"));
+    const bracket = url.searchParams.get("bracket");
+    if (!Number.isInteger(tournamentId) || tournamentId < 1 || !["winners","losers"].includes(bracket)) return json({error:"Kies een toernooi en bracket."},400);
+    const { results } = await env.DB.prepare("SELECT id,round_order,round_name,match_order,player1_name,player2_name,player1_score,player2_score FROM tournament_bracket_matches WHERE tournament_id=? AND bracket_type=? ORDER BY round_order,match_order").bind(tournamentId,bracket).all();
+    return json({matches:results||[]});
+  }
+  if (request.method === "POST" && path === "/api/admin/brackets") {
+    if (!(await requireAdmin(request, env))) return json({error:"Niet ingelogd."},401);
+    let b; try { b = await request.json(); } catch { return json({error:"Ongeldige aanvraag."},400); }
+    const tournamentId=Number(b.tournament_id), bracket=b.bracket;
+    if (!Number.isInteger(tournamentId)||tournamentId<1||!["winners","losers"].includes(bracket)) return json({error:"Kies een toernooi en bracket."},400);
+    const tournament=await env.DB.prepare("SELECT id FROM tournaments WHERE id=?").bind(tournamentId).first();
+    if(!tournament)return json({error:"Toernooi niet gevonden."},404);
+    if(!Array.isArray(b.players))return json({error:"Vul de spelers als lijst in."},400);
+    const players=b.players.map(x=>String(x||"").trim()).filter(Boolean);
+    if(players.length<2||players.length>32||(players.length&(players.length-1))!==0||players.some(x=>x.length>100))return json({error:"Gebruik 2, 4, 8, 16 of 32 spelers. Eén naam per regel."},400);
+    const firstRound=players.length===32?1:players.length===16?2:players.length===8?3:players.length===4?4:5;
+    const roundName={1:"Last 32",2:"Last 16",3:"Quarter-Final",4:"Semi-Final",5:"Final"}[firstRound];
+    const stmts=[env.DB.prepare("DELETE FROM tournament_bracket_matches WHERE tournament_id=? AND bracket_type=?").bind(tournamentId,bracket)];
+    for(let i=0;i<players.length;i+=2)stmts.push(env.DB.prepare("INSERT INTO tournament_bracket_matches (tournament_id,bracket_type,round_order,round_name,match_order,player1_name,player2_name) VALUES (?,?,?,?,?,?,?)").bind(tournamentId,bracket,firstRound,roundName,i/2+1,players[i],players[i+1]));
+    await env.DB.batch(stmts);
+    return json({ok:true,count:players.length,round:roundName});
+  }
+  if (request.method === "PUT" && path === "/api/admin/brackets/match") {
+    if (!(await requireAdmin(request, env))) return json({error:"Niet ingelogd."},401);
+    let b; try { b=await request.json(); } catch { return json({error:"Ongeldige aanvraag."},400); }
+    const id=Number(b.id),s1=Number(b.player1_score),s2=Number(b.player2_score);
+    if(!Number.isInteger(id)||id<1||!Number.isInteger(s1)||!Number.isInteger(s2)||s1<0||s2<0||s1===s2)return json({error:"Vul twee verschillende eindstanden in (gelijkspel is niet mogelijk)."},400);
+    const match=await env.DB.prepare("SELECT * FROM tournament_bracket_matches WHERE id=?").bind(id).first();
+    if(!match)return json({error:"Wedstrijd niet gevonden."},404);
+    const later=await env.DB.prepare("DELETE FROM tournament_bracket_matches WHERE tournament_id=? AND bracket_type=? AND round_order>? ").bind(match.tournament_id,match.bracket_type,match.round_order).run();
+    await env.DB.prepare("UPDATE tournament_bracket_matches SET player1_score=?,player2_score=? WHERE id=?").bind(s1,s2,id).run();
+    const roundRows=await env.DB.prepare("SELECT * FROM tournament_bracket_matches WHERE tournament_id=? AND bracket_type=? AND round_order=? ORDER BY match_order").bind(match.tournament_id,match.bracket_type,match.round_order).all();
+    const all=roundRows.results||[];
+    if(all.length && all.every(x=>x.player1_score!==null && x.player2_score!==null)){
+      const winners=all.map(x=>Number(x.player1_score)>Number(x.player2_score)?x.player1_name:x.player2_name);
+      if(winners.length>1){
+        const nextOrder=match.round_order+1;
+        const nextName={2:"Last 16",3:"Quarter-Final",4:"Semi-Final",5:"Final",6:"Champion"}[nextOrder]||"Next Round";
+        const statements=[];
+        for(let i=0;i<winners.length;i+=2)statements.push(env.DB.prepare("INSERT INTO tournament_bracket_matches (tournament_id,bracket_type,round_order,round_name,match_order,player1_name,player2_name) VALUES (?,?,?,?,?,?,?)").bind(match.tournament_id,match.bracket_type,nextOrder,nextName,i/2+1,winners[i],winners[i+1]));
+        if(statements.length)await env.DB.batch(statements);
+      }
+    }
+    return json({ok:true});
+  }
+  if (request.method === "DELETE" && path === "/api/admin/brackets") {
+    if (!(await requireAdmin(request, env))) return json({error:"Niet ingelogd."},401);
+    const tournamentId=Number(url.searchParams.get("tournament_id")),bracket=url.searchParams.get("bracket");
+    if(!Number.isInteger(tournamentId)||tournamentId<1||!["winners","losers"].includes(bracket))return json({error:"Kies een toernooi en bracket."},400);
+    await env.DB.prepare("DELETE FROM tournament_bracket_matches WHERE tournament_id=? AND bracket_type=?").bind(tournamentId,bracket).run();
+    return json({ok:true});
+  }
+
   if (request.method === "GET" && path === "/api/admin/results") {
     const tournamentId = Number(url.searchParams.get("tournament_id"));
     if (!Number.isInteger(tournamentId) || tournamentId < 1) return json({error:"Kies een toernooi."},400);
