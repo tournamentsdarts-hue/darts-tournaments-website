@@ -2,6 +2,8 @@ const COOKIE = "dta_admin";
 const SESSION_DAYS = 7;
 const MAX_FLYER_BYTES = 8 * 1024 * 1024;
 const MAX_GALLERY_BYTES = 8 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+const ALLOWED_VIDEO_TYPES = new Set(["video/mp4", "video/webm"]);
 const ALLOWED_FLYER_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 function json(data, status = 200, headers = {}) {
@@ -81,6 +83,10 @@ async function api(request, env) {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (tournament_id) REFERENCES tournaments(id) ON DELETE CASCADE
   )`).run();
+  const galleryColumns = await env.DB.prepare("PRAGMA table_info(tournament_gallery)").all();
+  if (!(galleryColumns.results || []).some(column => column.name === "media_format")) {
+    await env.DB.prepare("ALTER TABLE tournament_gallery ADD COLUMN media_format TEXT NOT NULL DEFAULT 'image'").run();
+  }
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS tournament_results (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tournament_id INTEGER NOT NULL,
@@ -164,7 +170,7 @@ async function api(request, env) {
   }
 
   if (request.method === "GET" && path === "/api/gallery") {
-    const { results } = await env.DB.prepare("SELECT g.id,g.tournament_id,g.media_type,g.caption,g.media_key,t.name AS tournament_name,t.event_date AS date FROM tournament_gallery g JOIN tournaments t ON t.id=g.tournament_id WHERE t.status='published' ORDER BY t.event_date DESC, CASE g.media_type WHEN 'winner' THEN 0 ELSE 1 END, g.id DESC").all();
+    const { results } = await env.DB.prepare("SELECT g.id,g.tournament_id,g.media_type,g.media_format,g.caption,g.media_key,t.name AS tournament_name,t.event_date AS date FROM tournament_gallery g JOIN tournaments t ON t.id=g.tournament_id WHERE t.status='published' ORDER BY t.event_date DESC, CASE g.media_type WHEN 'winner' THEN 0 ELSE 1 END, g.id DESC").all();
     return json({ photos: (results || []).map(x => ({ ...x, url: flyerUrl(x.media_key) })) }, 200, { "cache-control": "public, max-age=60" });
   }
   if (request.method === "GET" && path === "/api/results") {
@@ -421,7 +427,7 @@ await env.DB.prepare("INSERT INTO sponsor_ads (name,website_url,media_key,displa
   if (request.method === "GET" && path === "/api/admin/gallery") {
     const tournamentId = Number(url.searchParams.get("tournament_id"));
     if (!Number.isInteger(tournamentId) || tournamentId < 1) return json({error:"Kies een toernooi."},400);
-    const { results } = await env.DB.prepare("SELECT id,media_type,caption,media_key FROM tournament_gallery WHERE tournament_id=? ORDER BY CASE media_type WHEN 'winner' THEN 0 ELSE 1 END,id DESC").bind(tournamentId).all();
+    const { results } = await env.DB.prepare("SELECT id,media_type,media_format,caption,media_key FROM tournament_gallery WHERE tournament_id=? ORDER BY CASE media_type WHEN 'winner' THEN 0 ELSE 1 END,id DESC").bind(tournamentId).all();
     return json({ photos: (results || []).map(x => ({...x,url:flyerUrl(x.media_key)})) });
   }
   const galleryRoute = path.match(/^\/api\/admin\/events\/(\d+)\/gallery$/);
@@ -432,19 +438,25 @@ await env.DB.prepare("INSERT INTO sponsor_ads (name,website_url,media_key,displa
     if (!event) return json({error:"Toernooi niet gevonden."},404);
     const form = await request.formData();
     const file = form.get("photo");
+    const requestedFormat = form.get("media_format") === "video" ? "video" : "image";
     const mediaType = form.get("media_type") === "winner" ? "winner" : "photo";
     const caption = String(form.get("caption") || "").trim().slice(0,120);
-    if (!file || typeof file.arrayBuffer !== "function") return json({error:"Kies eerst een foto."},400);
-    if (!ALLOWED_FLYER_TYPES.has(file.type)) return json({error:"Gebruik een JPG-, PNG- of WebP-afbeelding."},415);
-    if (file.size > MAX_GALLERY_BYTES) return json({error:"De foto is groter dan 8 MB."},413);
-    const ext = file.type === "image/jpeg" ? "jpg" : file.type === "image/png" ? "png" : "webp";
+    if (!file || typeof file.arrayBuffer !== "function") return json({error:"Kies eerst een bestand."},400);
+    if (requestedFormat === "video") {
+      if (!ALLOWED_VIDEO_TYPES.has(file.type)) return json({error:"Gebruik een MP4- of WebM-video."},415);
+      if (file.size > MAX_VIDEO_BYTES) return json({error:"De video is groter dan 50 MB."},413);
+    } else {
+      if (!ALLOWED_FLYER_TYPES.has(file.type)) return json({error:"Gebruik een JPG-, PNG- of WebP-afbeelding."},415);
+      if (file.size > MAX_GALLERY_BYTES) return json({error:"De foto is groter dan 8 MB."},413);
+    }
+    const ext = requestedFormat === "video" ? (file.type === "video/webm" ? "webm" : "mp4") : (file.type === "image/jpeg" ? "jpg" : file.type === "image/png" ? "png" : "webp");
     const key = `gallery/${tournamentId}/${randomToken()}.${ext}`;
     await env.BUCKET.put(key, await file.arrayBuffer(), { httpMetadata: { contentType: file.type } });
     if (mediaType === "winner") {
       const old = await env.DB.prepare("SELECT id,media_key FROM tournament_gallery WHERE tournament_id=? AND media_type='winner'").bind(tournamentId).all();
       for (const item of old.results || []) { await env.DB.prepare("DELETE FROM tournament_gallery WHERE id=?").bind(item.id).run(); await env.BUCKET.delete(item.media_key); }
     }
-    const result = await env.DB.prepare("INSERT INTO tournament_gallery (tournament_id,media_key,media_type,caption) VALUES (?,?,?,?)").bind(tournamentId,key,mediaType,caption).run();
+    const result = await env.DB.prepare("INSERT INTO tournament_gallery (tournament_id,media_key,media_type,caption,media_format) VALUES (?,?,?,?,?)").bind(tournamentId,key,mediaType,caption,requestedFormat).run();
     return json({ok:true,id:result.meta.last_row_id,url:flyerUrl(key)});
   }
   const galleryItemRoute = path.match(/^\/api\/admin\/gallery\/(\d+)$/);
